@@ -1,28 +1,27 @@
 # DustVel
 
-Chang zarrachalarining atmosferadagi harakat tezliklarini va traektoriyasini hisoblovchi dasturiy vosita.
+Software for computing the velocities and trajectories of dust particles in the atmosphere.
 
 [![Python](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22735086.svg)](https://doi.org/10.5281/zenodo.22735086)
 
-## Tavsif
+*O'zbek tilidagi tavsif: [README_uz.md](README_uz.md).*
 
-DustVel shamol eroziyasi va texnologik jarayonlar natijasida atmosferaga ko'tarilgan chang zarrachalarining harakat tezliklarini hisoblaydi. Dastur zarracha tezligini shamol tezligiga tenglashtirmaydi. U zarrachaning inersion xossalarini va Reynolds soniga bog'liq aerodinamik qarshilikni hisobga olib, tezlikni alohida aniqlaydi.
+## Overview
 
-Dastur Buxoro davlat universitetida bajarilgan dissertatsiya ishi doirasida yaratilgan. Hisoblash yadrosi dissertatsiyaning III bobi, § 3.1–3.2 ga mos keladi.
+Most dust transport models assume that a particle moves with the air and settles at its Stokes velocity. DustVel does not make this assumption: it integrates the equation of motion of a spherical particle with its inertia and a Reynolds-number-dependent drag law, and shows when the simple assumption is acceptable and when it is not.
 
-**2.0 versiyadagi o'zgarishlar**
+DustVel computes, for each particle size and density:
 
-- Stoks qonuni o'rniga Reynolds soniga bog'liq qarshilik ishlatiladi: `f(Re) = 1 + 0.15 Re^0.687`. Stoks rejimi taqqoslash uchun saqlangan (`--qarshilik stoks`).
-- Har bir kichik qadamda chiziqsiz tenglamalar komponentalar bo'yicha iteratsiya bilan yechiladi.
-- Muvozanat cho'kish tezligi chiziqsiz tenglamadan topiladi.
-- Standart sifatida dissertatsiyadagi beshta fraksiya olingan.
-- Logarifmik shamol profili qo'shilgan.
+- the relaxation time and the equilibrium settling velocity;
+- the time history of the particle velocity after release (at rest or with the local wind velocity);
+- the trajectory, the landing time and the landing distance;
+- the difference from the simplified model in which the particle moves with the air.
 
-## Matematik asos
+It was developed at Bukhara State University (Uzbekistan) within a doctoral dissertation. Its core is used by the `velocity` module of the regional dust model [DustFlow](https://github.com/ShafiyevT/DustFlow).
 
-Zarracha harakati tenglamalari, (3.2)–(3.4) va (3.13):
+## Mathematical model
 
 ```
 dv_x/dt = lambda(v) (u - v_x)
@@ -30,148 +29,132 @@ dv_y/dt = lambda(v) (v - v_y)
 dv_z/dt = lambda(v) (w - v_z) - g
 
 lambda(v) = f(Re)/tau,   tau = rho_p d^2 / (18 mu_a)
-Re = rho_a d |u - v| / mu_a,   f(Re) = 1 + 0.15 Re^0.687
+Re = rho_a d |u - v| / mu_a,   f(Re) = 1 + 0.15 Re^0.687   (Schiller–Naumann)
 ```
 
-Muvozanat cho'kish tezligi `w_s` quyidagi tenglamadan aniqlanadi, (3.6):
+The air viscosity depends on temperature (Sutherland's law). The wind is either constant or follows a logarithmic profile up to the surface-layer height. The equilibrium settling velocity solves `w_s f(Re(w_s)) = g tau` and is found by the fixed-point iteration `w_s^(m+1) = g tau / f(Re(w_s^(m)))`.
 
-```
-w_s f(rho_a d w_s / mu_a) = g tau
-```
+## Numerical method
 
-Bu tenglama oddiy iteratsiya bilan yechiladi: `w_s^(m+1) = g tau / f(Re(w_s^(m)))`, (3.30).
+The system is stiff: `lambda*dt` reaches 1e2–1e6 for the time steps of transport models, so explicit schemes cannot be used. Each step `dt` is divided into three equal substeps:
 
-## Sonli algoritm
+| Substep | Scheme | Stability |
+|---|---|---|
+| `n → n+1/3` | Crank–Nicolson | A-stable, self-starting |
+| `n+1/3 → n+2/3` | BDF2 | A- and L-stable |
+| `n+2/3 → n+1` | BDF2 | A- and L-stable |
 
-Tizim qattiq (stiff): `lambda*dtau` 10² … 10⁶ ga yetadi. Shu sababli oshkor sxemalar qo'llanilmaydi. Makroqadam `dtau` uchta teng qismga bo'linadi va ketma-ket uchta bosqich bajariladi:
+The first substep provides the second starting value for BDF2, and the two BDF2 substeps damp the oscillations that Crank–Nicolson alone leaves in the stiff regime. The overall accuracy is second order in time. Because `lambda` depends on the unknown velocity, each substep is solved by component-wise fixed-point iteration (tolerance 1e-10); its contraction factor is below 0.687 for any time step and Reynolds number, and 1–10 iterations are typically needed. The trajectory is integrated by the trapezoidal rule.
 
-| Bosqich | Sxema | Formula | Turg'unlik |
-|---|---|---|---|
-| `n → n+1/3` | simmetrik oshkormas sxema (Krank–Nikolson) | (3.20) | A-turg'un |
-| `n+1/3 → n+2/3` | ikkinchi tartibli uch qatlamli oshkormas sxema (BDF2) | (3.23) | A- va L-turg'un |
-| `n+2/3 → n+1` | ikkinchi tartibli uch qatlamli oshkormas sxema (BDF2) | (3.25) | A- va L-turg'un |
+![Flow chart](docs/blok_sxema.png)
 
-Masalan, birinchi bosqich formulasi:
-
-```
-v^{n+1/3} = [(6 - dtau*lam^n) v^n + dtau (lam^{n+1/3} u^{n+1/3} + lam^n u^n) - 2 dtau g delta_z] / (6 + dtau*lam^{n+1/3})
-```
-
-`lambda` yangi qatlamdagi tezlikka bog'liq, shuning uchun har bir bosqichda komponentalar bo'yicha iteratsiya bajariladi, (3.26):
-
-```
-v_x^(m+1) = Phi_x(lambda(v_x^(m), v_y^(m), v_z^(m)))
-v_y^(m+1) = Phi_y(lambda(v_x^(m+1), v_y^(m), v_z^(m)))
-v_z^(m+1) = Phi_z(lambda(v_x^(m+1), v_y^(m+1), v_z^(m)))
-```
-
-Iteratsiya `max|v^(m+1) - v^(m)| <= eps * max(1, |v|)`, `eps = 1e-10` shart bajarilganda to'xtatiladi, (3.27). Qisqartirish koeffitsiyenti `q < 0.687`, (3.29). Shu sababli iteratsiya istalgan qadamda yaqinlashadi va odatda 1–10 marta takrorlanadi.
-
-Bosqichlar ketma-ketligi algoritmni o'z-o'zidan boshlanuvchi (self-starting) qiladi. Simmetrik sxema L-turg'un emas va qattiq rejimda tebranishlar hosil qilishi mumkin. Keyingi ikki uch qatlamli bosqich ularni so'ndiradi: makroqadamning kuchaytirish koeffitsiyenti `R → 0` (`Z → ∞`). Traektoriya har bir kichik qadamda trapetsiya formulasi bilan integrallanadi. Vaqt bo'yicha umumiy aniqlik `O(dtau²)`.
-
-![Blok-sxema](docs/blok_sxema.png)
-
-## O'rnatish
+## Installation
 
 ```bash
 git clone https://github.com/ShafiyevT/DustVel.git
 cd DustVel
-pip install -r requirements.txt
+pip install -r requirements.txt          # numpy, matplotlib
 ```
 
-## Foydalanish
+## Usage
 
-### Buyruqlar qatori
+Function, class and option names are in Uzbek: `Hisoblagich` – solver, `Muhit` – atmosphere, `Fraksiya` – particle fraction, `hisobla` – compute, `chokish_tezligi` – settling velocity, `qarshilik` – drag law (`re` or `stoks`), `harakatsiz` – released at rest, `impuls` – released with the wind velocity, `taqqoslash` – comparison.
+
+### Python API
+
+```python
+from dustvel import Muhit, Hisoblagich, STANDART_FRAKSIYALAR
+
+h = Hisoblagich(Muhit(ux=12.0, uy=3.2))          # drag f(Re) by default
+fr = STANDART_FRAKSIYALAR[4]                      # 50-100 um fraction
+
+print(f"tau = {h.tau(fr)*1e3:.2f} ms")
+print(f"w_g (Stokes) = {h.stoks_tezligi(fr):.4f} m/s")
+print(f"w_s (f(Re))  = {h.chokish_tezligi(fr):.4f} m/s")
+
+n = h.hisobla(fr, T=300.0, dt=1e-2, H0=20.0)     # release at 20 m
+print(f"landing: t = {n.yer_t:.1f} s, x = {n.yer_x:.1f} m")
+print(f"iterations: mean {n.iter_ortacha:.2f}, max {n.iter_maks}")
+```
+
+`n` contains the arrays `t, vx, vy, vz, x, y, z, Re` and the iteration counts.
+
+### Command line
 
 ```bash
 python -m dustvel --ux 12 --uy 3.2 --h0 20 --taqqoslash
 python -m dustvel --ux 8 --profil log --z0 1e-4 --hs 100
-python -m dustvel --ux 12 --qarshilik stoks          # II bobdagi Stoks yaqinlashuvi
+python -m dustvel --ux 12 --qarshilik stoks          # Stokes drag
+python -m dustvel -d 50e-6 --rho-p 2650 --chiqish natija.csv
 ```
 
-| Parametr | Tavsif | Standart |
+| Option | Meaning | Default |
 |---|---|---|
-| `--ux`, `--uy` | shamol tezligi tashkil etuvchilari, m/s | 5.0, 0.0 |
-| `--profil` | `doimiy` yoki `log` (2.23) | doimiy |
-| `--z0`, `--hs` | g'adir-budurlik va yer usti qatlami balandligi, m | 1e-4, 100 |
-| `--h0` | chiqarish balandligi, m | 20.0 |
-| `--vaqt` | hisoblash davri, s | 300 |
-| `--dt` | makroqadam, s | 1e-2 |
-| `-d`, `--rho-p` | bitta zarracha diametri (m) va zichligi (kg/m³) | — |
-| `--qarshilik` | `re` yoki `stoks` | re |
-| `--eps` | iteratsiya aniqligi | 1e-10 |
-| `--boshlangich` | `harakatsiz` (v=0) yoki `impuls` (3.5) | harakatsiz |
-| `--harorat` | havo harorati, K | 293.15 |
-| `--fraksiya-fayl` | fraksiyalar JSON fayli | — |
-| `--chiqish` | natijalarni CSV ga saqlash | — |
-| `--taqqoslash` | soddalashtirilgan (v_p = u) model bilan taqqoslash | — |
+| `--ux`, `--uy` | wind components, m/s | 5.0, 0.0 |
+| `--profil` | `doimiy` (constant) or `log` (logarithmic) | doimiy |
+| `--z0`, `--hs` | roughness length and surface-layer height, m | 1e-4, 100 |
+| `--h0` | release height, m | 20.0 |
+| `--vaqt` | simulated time, s | 300 |
+| `--dt` | time step, s | 1e-2 |
+| `-d`, `--rho-p` | diameter (m) and density (kg/m³) of a single particle | — |
+| `--qarshilik` | `re` or `stoks` | re |
+| `--eps` | iteration tolerance | 1e-10 |
+| `--boshlangich` | `harakatsiz` (v = 0) or `impuls` (v = wind) | harakatsiz |
+| `--harorat` | air temperature, K | 293.15 |
+| `--fraksiya-fayl` | JSON file with fractions | — |
+| `--chiqish` | save results to CSV | — |
+| `--taqqoslash` | compare with the simplified model (v_p = u) | — |
 
-### Grafik interfeys
+### Graphical interface
 
 ```bash
 python -m dustvel --gui
 ```
 
-Interfeysda shamol tezligi, chiqarish balandligi, havo harorati va makroqadam surgichlar orqali o'zgartiriladi. Shuningdek, fraksiyalar, qarshilik qonuni va boshlang'ich shart tanlanadi. Uchta ko'rinish rejimi mavjud: tezliklar, traektoriya va soddalashtirilgan model bilan taqqoslash.
+Sliders set the wind speed, release height, air temperature and time step; the fractions, drag law and initial condition are selected with buttons. Three views are available: velocities, trajectories and comparison with the simplified model.
 
-![Interfeys](docs/interfeys.png)
+![Interface](docs/interfeys.png)
 
-### Kutubxona sifatida
+## Example results
 
-```python
-from dustvel import Muhit, Hisoblagich, STANDART_FRAKSIYALAR
+Wind (u, v) = (12, 3.2) m/s, release height 20 m, dt = 0.01 s, air temperature 20 °C:
 
-h = Hisoblagich(Muhit(ux=12.0, uy=3.2))          # qarshilik="re" standart
-fr = STANDART_FRAKSIYALAR[4]                      # 50-100 um
+| Fraction, µm | d, µm | ρ, kg/m³ | τ, ms | w_g (Stokes), m/s | w_s (f(Re)), m/s | difference, % | Re_s | landing time, s | landing distance, m |
+|---|---|---|---|---|---|---|---|---|---|
+| 0.2–2.5 | 0.71 | 1500 | 0.002 | 2.25·10⁻⁵ | 2.25·10⁻⁵ | 0.00 | 0.00 | > 300 | — |
+| 2.5–10 | 5.0 | 2000 | 0.153 | 1.50·10⁻³ | 1.50·10⁻³ | 0.08 | 0.00 | > 300 | — |
+| 10–20 | 14.1 | 2200 | 1.35 | 1.32·10⁻² | 1.31·10⁻² | 0.74 | 0.01 | > 300 | — |
+| 20–50 | 31.6 | 2400 | 7.35 | 7.21·10⁻² | 6.93·10⁻² | 3.88 | 0.15 | 288.5 | 3462 |
+| 50–100 | 70.7 | 2600 | 39.8 | 0.391 | 0.325 | 16.86 | 1.55 | 61.6 | 739 |
 
-print(f"tau = {h.tau(fr)*1e3:.2f} ms")
-print(f"w_g (Stoks) = {h.stoks_tezligi(fr):.4f} m/s")
-print(f"w_s (3.6)   = {h.chokish_tezligi(fr):.4f} m/s")
+The Stokes law overestimates the settling velocity of the 50–100 µm fraction by about 17 %, while for PM2.5 and PM10 the difference is negligible.
 
-n = h.hisobla(fr, T=300.0, dt=1e-2, H0=20.0)
-print(f"yerga yetish: t = {n.yer_t:.1f} s, x = {n.yer_x:.1f} m")
-print(f"iteratsiyalar: o'rtacha {n.iter_ortacha:.2f}, maksimal {n.iter_maks}")
-```
-
-## Testlar
+## Tests
 
 ```bash
 python tests/test_algoritm.py
 ```
 
-Testlar quyidagilarni tekshiradi:
+The 9 tests check relaxation times and settling velocities of the five fractions, the Stokes limit, second-order convergence with nonlinear and Stokes drag, convergence of the iteration and stability at large time steps, the release condition with the wind velocity, and the logarithmic profile.
 
-- relaksatsiya vaqti va muvozanat cho'kish tezliklari (beshta fraksiya);
-- Stoks rejimi va undan farq;
-- chiziqsiz va Stoks rejimlarida ikkinchi tartibli yaqinlashish;
-- iteratsiyaning katta qadamda yaqinlashishi va L-turg'unlik;
-- impulsli ko'tarilish sharti (3.5);
-- logarifmik profil.
+## Limitations
 
-## Namunaviy natijalar
+- The drag law `f(Re)` is valid for `Re < 800`; the program warns above this value.
+- The Cunningham slip correction for submicron particles is not included.
+- Turbulent diffusion and convective motions are not considered; they are handled by the transport equation in [DustFlow](https://github.com/ShafiyevT/DustFlow).
 
-`(u, v) = (12; 3,2)` m/s, `H0 = 20` m, `dt = 1e-2` s, `T = 20 °C`:
+## Citation
 
-| Fraksiya, µm | d, µm | ρ, kg/m³ | τ, ms | w_g (Stoks), m/s | w_s (3.6), m/s | farq, % | Re_s | t_yer, s | x_yer, m |
-|---|---|---|---|---|---|---|---|---|---|
-| 0,2–2,5 | 0,71 | 1500 | 0,002 | 2,25·10⁻⁵ | 2,25·10⁻⁵ | 0,00 | 0,00 | > 300 | — |
-| 2,5–10 | 5,0 | 2000 | 0,153 | 1,50·10⁻³ | 1,50·10⁻³ | 0,08 | 0,00 | > 300 | — |
-| 10–20 | 14,1 | 2200 | 1,35 | 1,32·10⁻² | 1,31·10⁻² | 0,74 | 0,01 | > 300 | — |
-| 20–50 | 31,6 | 2400 | 7,35 | 7,21·10⁻² | 6,93·10⁻² | 3,88 | 0,15 | 288,5 | 3462 |
-| 50–100 | 70,7 | 2600 | 39,8 | 0,391 | 0,325 | 16,86 | 1,55 | 61,6 | 739 |
+> Bobojonova M.A., Shafiyev T.R. DustVel: software for computing the velocities of dust particles in the atmosphere. Version 2.0.0. Zenodo, 2026. https://doi.org/10.5281/zenodo.22735086
 
-Stoks qonuni 50–100 µm fraksiya uchun cho'kish tezligini taxminan 17 % oshirib baholaydi.
+Related paper: Ravshanov N., Shafiyev T.R., Bobojonova M.A., Kobilova D.O. Investigation of key factors affecting the propagation of dust particles in the atmosphere. *Problems of Computational and Applied Mathematics*, 2026, No. 3(73), pp. 2–18 (in Russian).
 
-## Cheklovlar
+See also [CITATION.cff](CITATION.cff).
 
-- `f(Re)` formulasi `Re < 800` da o'rinli. Bundan katta qiymatda dastur ogohlantirish beradi.
-- Submikron zarrachalar uchun Kanningem sirpanish tuzatmasi hisobga olinmagan.
-- Turbulent diffuziya va konvektiv oqimlar qaralmaydi. Ular ko'chish-diffuziya tenglamasi orqali [DustFlow](https://github.com/ShafiyevT/DustFlow) majmuasida hisobga olinadi.
+## Contact
 
-## Havolalar
+Madina Bobojonova (babajanovamadina93@gmail.com), Tursun Shafiyev (tursunshafiyev@gmail.com), Bukhara State University. Questions and bug reports are welcome as GitHub issues.
 
-Ravshanov N., Shafiyev T.R., Bobojonova M.A., Kobilova D.O. Issledovanie klyuchevyx faktorov, vliyayushchix na rasprostranenie pylevyx chastits v atmosfere // Problemy vychislitel'noy i prikladnoy matematiki. — 2026. — № 3(73). — S. 2–18.
+## License
 
-## Litsenziya
-
-MIT — [LICENSE](LICENSE) fayliga qarang.
+MIT — see [LICENSE](LICENSE).
